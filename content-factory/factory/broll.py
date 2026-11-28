@@ -261,7 +261,7 @@ def resolve(pkg, item: dict | None, pictures: dict | None, clips: list[dict] | N
 # сезон и предмет с фразой. Поиск в стоке по словам этого не гарантирует: на «пожилая женщина»
 # фотобанк спокойно отдаёт мужчину.
 
-PICK_CANDIDATES = 5
+PICK_CANDIDATES = 10     # на Haiku проверка 10 картинок стоит доли цента, а находок больше
 
 
 def _photo_cands(query: str) -> list[dict]:
@@ -315,10 +315,12 @@ def pick_verdict(cands: list[dict], must_show: str, phrase: str) -> tuple[int, s
     from .models import PickVerdict
     from .settings import settings
     content = [{"type": "text", "text": (
-        f"Фраза ролика: «{phrase}».\nВ кадре обязательно: {must_show or 'то, о чём фраза'}.\n"
-        "Ниже кандидаты. Выбери тот, что буквально показывает нужное: пол, возраст, время года, предмет совпадают. "
-        "Не подходит: крупное лицо (больше ~1/8 кадра), дети крупным планом, логотипы и крупный текст, "
-        "лето и зелень, если нужна зима, постановочная «стоковая» улыбка в камеру. При сомнении — -1.")}]
+        f"Фраза ролика: «{phrase}».\nЧто хотелось бы видеть: {must_show or 'то, о чём фраза'}.\n"
+        "Ниже кандидаты. Выбери лучший, который не противоречит фразе. ОБЯЗАТЕЛЬНО: главный предмет или человек "
+        "фразы; если есть люди — их пол и возраст как во фразе (бабушка — пожилая женщина, не мужчина и не молодая); "
+        "нет крупного лица (больше ~1/8 кадра), детей крупным планом, логотипов и крупного текста, яркой летней "
+        "зелени в холодный сезон. ЖЕЛАТЕЛЬНО, но не обязательно: ракурс, настроение, точная обстановка — "
+        "из-за них не отказывай. -1 — только если ни один не проходит обязательное.")}]
     shown = []
     for k, c in enumerate(cands[:PICK_CANDIDATES]):
         try:
@@ -351,6 +353,22 @@ def _phrase_at(subs: list[dict], t: float) -> str:
     return s["text"] if s else ""
 
 
+def _from_catalog(c, phrase: str, ctx: dict, base: dict) -> list[dict]:
+    """Сток ничего не нашёл — наши фото и иллюстрации по сезону, тоже через проверку «по глазам».
+    На #24 (28.11) сток отбраковал 43 картинки из 55, и ролик почти целиком стал текстом на одном фоне."""
+    half = PICK_CANDIDATES // 2                      # поровну фото и иллюстраций
+    pool = ([("photo", k, u) for k, u in ctx["photos"].items() if k not in ctx["used"]][:half]
+            + [("card", k, u) for k, u in ctx["ills"].items() if k not in ctx["used"]][:half])
+    if not pool:
+        return []
+    k = pick([{"path": unquote(urlparse(u).path)} for _, _, u in pool], c.must_show, phrase)
+    if k < 0:
+        return []
+    kind, key, uri = pool[k]
+    ctx["used"].add(key)
+    return [{**base, "type": "full" if kind == "photo" else "card", "uri": uri}]
+
+
 def _resolve_cut(c, t: float, phrase: str, ctx: dict) -> list[dict]:
     """Одна перебивка → 0, 1 или 2 кадра (журнал даёт обложку и снимок статьи)."""
     from .clips import prepare
@@ -375,7 +393,7 @@ def _resolve_cut(c, t: float, phrase: str, ctx: dict) -> list[dict]:
                 continue
             path = prepare(src, 0.3, x["id"]) if x["video"] else src
             return [{**base, "type": "full", "uri": Path(path).resolve().as_uri()}]
-        return []
+        return _from_catalog(c, phrase, ctx, base)
     if c.kind == "photo":
         uri = ctx["photos"].get(c.query)
         if uri and pick([{"path": unquote(urlparse(uri).path)}], c.must_show, phrase) == 0:
