@@ -727,3 +727,19 @@ def test_voice_check_applies_only_safe_fixes(monkeypatch):
     monkeypatch.setattr(llm, "ask", lambda *a, **k: fixes)
     out, applied = editor.voice_check(pkg)
     assert out.slides[1].text.startswith("Просто и по-человечески") and len(applied) == 1
+
+
+def test_reels_pause_skips_only_reel_slot(monkeypatch):
+    """Владелец 13.12: пока Reels на паузе, по сетке собираются только карусели, их слоты не сдвигаются."""
+    from datetime import date
+    from factory import pipeline
+    made = []
+    monkeypatch.setattr(pipeline.ingest, "run", lambda *a, **k: 0)
+    monkeypatch.setattr(pipeline.score, "run", lambda *a, **k: 0)
+    pipeline.db.init()
+    monkeypatch.setattr(pipeline, "choose_item", lambda *a, **k: {"id": 1})
+    monkeypatch.setattr(pipeline, "mark_used", lambda item: None)
+    monkeypatch.setattr(pipeline, "create_post", lambda rubric, d, slot, item: made.append((rubric, slot)) or len(made))
+    monkeypatch.setattr(pipeline, "generate", lambda *a, **k: None)
+    pipeline.run_daily(date(2031, 1, 6))            # понедельник: science, practice, reel
+    assert [s for _, s in made] == [0, 1] and all(r != "reel" for r, _ in made)

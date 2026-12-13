@@ -346,10 +346,16 @@ def run_daily(day: date | None = None) -> list[int]:
     day = day or today()
     ingest.run()
     score.run()
-    schedule = writer.load_yaml("rubrics.yaml")["schedule"]
-    slots = schedule[day.isoweekday()][: settings.posts_per_day]
+    cfg = writer.load_yaml("rubrics.yaml")
+    slots = cfg["schedule"][day.isoweekday()][: settings.posts_per_day]
+    if not cfg.get("reels_enabled", True):
+        # Reels на паузе (владелец 13.12): только карусели и треды. Слот 20:30 просто пропускается,
+        # номера слотов остальных постов не меняются — время публикации каруселей прежнее
+        slots = [k if k != "reel" else None for k in slots]
     created = []
     for slot, key in enumerate(slots):
+        if key is None:
+            continue
         rubric_key = resolve_rubric(key)
         events = None
         if writer.load_yaml("rubrics.yaml")["rubrics"][rubric_key]["source"] == "drive":
