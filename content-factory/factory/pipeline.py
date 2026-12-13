@@ -170,13 +170,16 @@ def generate(post_id: int, feedback: list[str] | None = None) -> None:
     deliver(post_id)
 
 
-def revisualize(post_id: int) -> None:
+def revisualize(post_id: int, retone: bool = False) -> None:
     """Тот же текст и голос, новый визуальный ряд и повторная отправка в Telegram."""
     from . import llm
     llm.CURRENT_POST = post_id
     post = db.get_post(post_id)
     rubric = writer.load_yaml("rubrics.yaml")["rubrics"][post["rubric"]]
     pkg = ReelPackage.model_validate(post["package"])
+    if retone:                              # текст по новым правилам тона: озвучка запишется заново
+        pkg, fixes = editor.voice_check(pkg)
+        log.info("Пост %s: правок тона %s", post_id, len(fixes))
     item = db.get_item(post["item_id"]) if post.get("item_id") else None
     if not reels.env_flag("REELS_DIRECTOR"):      # с режиссёром визуал строится по времени слов при рендере
         pkg = writer.plan_visuals(pkg, item)

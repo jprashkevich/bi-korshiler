@@ -30,6 +30,7 @@ def main() -> None:
     rv = sub.add_parser("revisual", help="Новый визуальный ряд для готового текста Reels и отправка в Telegram")
     rv.add_argument("post_id", type=int)
     rv.add_argument("--format", choices=["5", "6"], help="Формат монтажа Reels для этой пересборки (сравнение вариантов)")
+    rv.add_argument("--retone", action="store_true", help="Прогнать текст через проверку «сказал бы так человек?» и озвучить заново")
     vt = sub.add_parser("voicetest", help="5 вариантов озвучки фрагмента поста в Telegram")
     vt.add_argument("post_id", type=int)
     tx = sub.add_parser("texts", help="Тексты последних N постов (для разбора тона)")
@@ -80,7 +81,7 @@ def main() -> None:
         from . import pipeline
         if args.format:
             os.environ["REELS_FORMAT"] = args.format
-        pipeline.revisualize(args.post_id)
+        pipeline.revisualize(args.post_id, retone=args.retone)
         print("revisual", args.post_id)
     elif args.cmd == "texts":
         from sqlalchemy import select
