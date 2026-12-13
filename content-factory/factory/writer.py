@@ -415,6 +415,15 @@ def write_reel(rubric_key: str, item: dict | None, feedback: list[str] | None = 
     user = build_user_prompt(rubric_key, item, article, feedback or [], previous)
     user = user.replace("Формат: карусель", "Формат: Reels-ролик, а не карусель (количество слайдов игнорируй)", 1)
     plan = plan or {"reel_format": reel_format, "voice_mode": "voice", "length": "mid", "viz": "dots"}
+    if plan.get("basis"):
+        # Reels из одобренной карусели (владелец 13.12): тема и факты уже проверены согласующим —
+        # сценарий пересказывает их для видео, не добавляя новых фактов, цифр и людей
+        b = plan["basis"]
+        slides = "\n".join(f"- {s_.get('title', '')}: {s_.get('text', '')}" for s_ in b.get("slides", []))
+        user += ("\n\n## Основа: одобренная карусель\nЭтот ролик — видеоверсия карусели, которую согласующий "
+                 "уже одобрил. Тема, факты, цифры и люди — только отсюда, ничего нового не добавляй. Подача — "
+                 f"сценарий Reels по правилам выше, не пересказ слайдов по порядку.\nЗаголовок: {b.get('headline', '')}\n"
+                 f"Слайды:\n{slides}\nПодпись:\n{b.get('caption_ru', '')}\nИсточник: {b.get('source_line', '')}")
     reel_format = plan["reel_format"]
     user += (f"\n\nreel_format: {reel_format} — шаблон {FORMAT_TITLES.get(reel_format, reel_format)}."
              f"\nvoice_mode: {plan['voice_mode']}. length: {plan['length']}. "

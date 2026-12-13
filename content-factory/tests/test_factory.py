@@ -743,3 +743,18 @@ def test_reels_pause_skips_only_reel_slot(monkeypatch):
     monkeypatch.setattr(pipeline, "generate", lambda *a, **k: None)
     pipeline.run_daily(date(2031, 1, 6))            # понедельник: science, practice, reel
     assert [s for _, s in made] == [0, 1] and all(r != "reel" for r, _ in made)
+
+
+def test_reel_from_approved_carousel_keeps_basis(monkeypatch):
+    """Владелец 13.12: Reels делается из одобренной карусели — новый пост помнит основу и не дублируется."""
+    from factory import db, pipeline
+    db.init()
+    with db.engine.begin() as c:
+        cid = c.execute(db.posts.insert().values(
+            rubric="science", slot_date="2031-02-01", slot=0, status="approved", files=[],
+            package={"format": "carousel", "headline": "Тема"}, feedback=[], created_at=db.now(),
+            updated_at=db.now())).inserted_primary_key[0]
+    pid = pipeline.reel_from_carousel(cid)
+    post = db.get_post(pid)
+    assert post["rubric"] == "reel" and post["slot"] == 2
+    assert db.kv_get(f"reel_basis:{pid}") == str(cid) and db.kv_get(f"reel_made:{cid}") == str(pid)

@@ -132,11 +132,14 @@ def generate(post_id: int, feedback: list[str] | None = None) -> None:
         data = {**pkg.model_dump(), "format": "carousel", "pictures": {}}
     elif rubric.get("format") == "reels" and tts.enabled():
         plan = writer.reel_plan(date.fromisoformat(post["slot_date"]), item)
+        basis_id = db.kv_get(f"reel_basis:{post_id}")
+        if basis_id:                       # видеоверсия одобренной карусели
+            plan["basis"] = db.get_post(int(basis_id))["package"]
         for k in ("reel_format", "voice_mode", "length"):      # при переделке эксперимент не меняем
             if (previous or {}).get(k):
                 plan[k] = previous[k]
         draft, review = write_reviewed_reel(post, item, feedback, previous, plan)
-        if (review and review.checklist_score < REEL_THRESHOLD and not feedback
+        if (review and review.checklist_score < REEL_THRESHOLD and not feedback and not basis_id
                 and writer.load_yaml("rubrics.yaml")["rubrics"][post["rubric"]]["source"] == "rss"):
             # тема не вытянула (часто — у источника нет истории и деталей): пробуем другую, а не отдаём слабый ролик
             other = choose_item(post["rubric"], exclude_ids={item["id"]} if item else set())
@@ -168,6 +171,18 @@ def generate(post_id: int, feedback: list[str] | None = None) -> None:
     data["layout_issues"] = json.loads(li.read_text(encoding="utf-8")) if li and li.exists() else []
     db.update_post(post_id, package=data, files=[str(f) for f in files], status="generated")
     deliver(post_id)
+
+
+def reel_from_carousel(carousel_id: int) -> int:
+    """Reels по одобренной карусели (владелец 13.12: ни один ролик «с нуля» не прошёл согласование —
+    тема и факты одобренной карусели уже проверены, новыми остаются только сценарий и монтаж)."""
+    car = db.get_post(carousel_id)
+    item = db.get_item(car["item_id"]) if car.get("item_id") else None
+    d = max(date.fromisoformat(car["slot_date"]), today())
+    pid = create_post("reel", d, 2, item)
+    db.kv_set(f"reel_basis:{pid}", str(carousel_id))
+    db.kv_set(f"reel_made:{carousel_id}", str(pid))
+    return pid
 
 
 def revisualize(post_id: int, retone: bool = False) -> None:

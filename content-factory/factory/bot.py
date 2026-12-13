@@ -33,6 +33,9 @@ def on_callback(cb: dict) -> None:
     if action in IG_ACTIONS:
         on_instagram_callback(action, post, cb, chat, msg_id, who)
         return
+    if action == "v":                       # «Сделать Reels» под одобренной каруселью
+        make_reel(post, cb, chat, msg_id, who)
+        return
     if post["status"] in ("approved", "rejected"):
         telegram.answer_callback(cb["id"], "Решение по этому посту уже принято")
         return
@@ -121,9 +124,27 @@ def final_cover(post: dict, chat, msg_id: int) -> None:
         log.exception("Финальная обложка поста %s", post["id"])
 
 
+def make_reel(post: dict, cb: dict, chat, msg_id: int, who: str) -> None:
+    """Reels по одобренной карусели: тема и факты уже согласованы, новыми будут только сценарий и монтаж."""
+    if post["status"] != "approved" or (post["package"] or {}).get("format") == "reels":
+        telegram.answer_callback(cb["id"], "Reels делается из одобренной карусели")
+        return
+    made = db.kv_get(f"reel_made:{post['id']}")
+    if made:
+        telegram.answer_callback(cb["id"], f"Reels по этой карусели уже есть: #{made}")
+        return
+    telegram.answer_callback(cb["id"], "Собираю Reels")
+    pid = pipeline.reel_from_carousel(post["id"])
+    telegram.send_message(chat, f"Пост #{post['id']}: {who} попросил(а) Reels. Собираю ролик #{pid} по этой карусели, "
+                                "это 20–40 минут.", reply_to=msg_id)
+    run_safely(pid, chat)
+
+
 def after_approve(post: dict, chat, msg_id: int, done: str) -> None:
     if not instagram.enabled():
-        telegram.send_message(chat, done + " Можно публиковать в Instagram.", reply_to=msg_id)
+        kb = None if post["package"].get("format") == "reels" else \
+            [[{"text": "Сделать Reels по этой карусели", "callback_data": f"v:{post['id']}"}]]
+        telegram.send_message(chat, done + " Можно публиковать в Instagram.", reply_to=msg_id, keyboard=kb)
         return
     if post["package"].get("format") == "reels":
         telegram.send_message(
@@ -132,8 +153,9 @@ def after_approve(post: dict, chat, msg_id: int, done: str) -> None:
             reply_to=msg_id, keyboard=ig_keyboard(post["id"], queued=False))
         return
     at = _queue_at_slot(post)
+    reel_btn = [[{"text": "Сделать Reels по этой карусели", "callback_data": f"v:{post['id']}"}]]
     telegram.send_message(chat, done + f" Опубликую в Instagram {_when(at)}.",
-                          reply_to=msg_id, keyboard=ig_keyboard(post["id"], queued=True))
+                          reply_to=msg_id, keyboard=ig_keyboard(post["id"], queued=True) + reel_btn)
 
 
 def on_instagram_callback(action: str, post: dict, cb: dict, chat, msg_id: int, who: str) -> None:

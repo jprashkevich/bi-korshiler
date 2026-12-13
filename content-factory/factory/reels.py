@@ -548,7 +548,12 @@ def render_video(pkg: ReelPackage, rubric_title: str, name: str, pictures: dict 
     if silent:
         tl, subs, total, voice_path = silent_timeline(pkg, out_dir)
     else:
-        speech = (speech_fn or reel_speech)(full, out_dir / "voice.mp3")
+        try:
+            speech = (speech_fn or reel_speech)(full, out_dir / "voice.mp3")
+        except tts.TTSError as exc:       # озвучка недоступна (например, не оплачена) — ролик без голоса
+            log.warning("Озвучка недоступна, собираю ролик с музыкой и текстом: %s", exc)
+            silent, pkg.voice_mode = True, "music"
+            tl, subs, total, voice_path = silent_timeline(pkg, out_dir)
     if not silent and speech_fn is None and speech.duration > MAX_VOICE_SECONDS.get(pkg.length, 36):
         # длинный ролик досматривают хуже: перезаписываем на предельной скорости голоса
         log.info("Озвучка %.1f с длиннее %s с — перезаписываю быстрее", speech.duration, MAX_VOICE_SECONDS)
@@ -579,7 +584,7 @@ def render_video(pkg: ReelPackage, rubric_title: str, name: str, pictures: dict 
     if not silent and env_flag("REELS_DIRECTOR"):
         try:
             from .settings import env
-            if env("REELS_FORMAT", "5") == "6":
+            if env("REELS_FORMAT", "6") == "6":
                 html, events = directed_html6(pkg, subs, tl, total, pictures, clips, item)
             else:
                 html, events = directed_html(pkg, rubric_title, subs, tl, total, pictures, clips, item)
