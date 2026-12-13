@@ -118,7 +118,8 @@ def generate(post_id: int, feedback: list[str] | None = None) -> None:
         cities = list(dict.fromkeys(ev.get("city") for ev in events if ev.get("city")
                                     and any(ph["id"] in used_ids for ph in ev["photos"])))
         look = feed.cover_look(post, post["rubric"])
-        files = render.render(pkg, rubric["title"], name, drive_photos=photos,
+        variants = feed.variant_looks(post, post["rubric"])
+        files = render.render(pkg, rubric["title"], name, drive_photos=photos, variants=variants,
                               photo_city=photo_city, cities=cities, look=look)
         data = {**pkg.model_dump(), "format": "carousel", "pictures": {}, "events": [e["label"] for e in events],
                 "no_city": sorted({e["complex"] for e in events if not e.get("city")})}
@@ -126,7 +127,8 @@ def generate(post_id: int, feedback: list[str] | None = None) -> None:
         pkg, issues = proofread(writer.write_ideas(date.fromisoformat(post["slot_date"]),
                                                    feedback=feedback, previous=previous))
         look = feed.cover_look(post, post["rubric"])
-        files = render.render(pkg, rubric["title"], name, look=look)
+        variants = feed.variant_looks(post, post["rubric"])
+        files = render.render(pkg, rubric["title"], name, look=look, variants=variants)
         data = {**pkg.model_dump(), "format": "carousel", "pictures": {}}
     elif rubric.get("format") == "reels" and tts.enabled():
         plan = writer.reel_plan(date.fromisoformat(post["slot_date"]), item)
@@ -154,10 +156,13 @@ def generate(post_id: int, feedback: list[str] | None = None) -> None:
         pkg, issues = proofread(writer.write(post["rubric"], item, feedback=feedback, previous=previous))
         pictures = find_pictures(pkg, pkg.slides)
         look = feed.cover_look(post, post["rubric"], pkg.photo_id)
-        files = render.render(pkg, rubric["title"], name, pictures=pictures, look=look)
+        variants = feed.variant_looks(post, post["rubric"], pkg.photo_id)
+        files = render.render(pkg, rubric["title"], name, pictures=pictures, look=look, variants=variants)
         data = {**pkg.model_dump(), "format": "carousel", "pictures": pictures}
     if data.get("format") == "carousel":
-        data["cover_texture"] = look["cover_texture"]       # для правила соседства следующих обложек
+        data["cover_texture"] = look["cover_texture"]       # черновая; финальная — после «Одобрить»
+        out = Path(files[0]).parent
+        data["cover_variants"] = {v["cover_texture"]: str(out / f"cover-{v['cover_texture']}.png") for v in variants}
     data["edit_issues"] = issues
     li = Path(files[0]).parent / "layout_issues.json" if files else None
     data["layout_issues"] = json.loads(li.read_text(encoding="utf-8")) if li and li.exists() else []
@@ -245,12 +250,7 @@ def deliver(post_id: int) -> None:
                                caption="Reels (MP4) и обложка в исходном качестве для загрузки в Instagram")
     else:
         telegram.send_album(chat, [Path(f) for f in post["files"]])
-        try:          # как пост встанет в сетку профиля рядом с последними публикациями
-            prev = feed.preview(Path(post["files"][0]), Path(post["files"][0]).parent / "feed-preview.jpg")
-            if prev:
-                telegram.send_photo(chat, prev, caption="Так будет выглядеть лента: новый пост в рамке")
-        except Exception:
-            log.exception("Превью ленты")
+        # превью сетки — после «Одобрить», с финальной обложкой: до одобрения неизвестно, какие соседи выйдут
         telegram.send_document(chat, _zip(post["files"], f"BIGLife-{post['slot_date']}-{post_id}"),
                                caption="Слайды в исходном качестве для загрузки в Instagram")
 
@@ -273,6 +273,8 @@ def deliver(post_id: int) -> None:
     alts = post["package"].get("alt_headlines") or []
     if alts:
         head += "Другие варианты заголовка: " + " / ".join(f"«{e(a)}»" for a in alts) + "\n"
+    if not is_reel and post["package"].get("cover_variants"):
+        head += "Обложка черновая: фактуру выберу после «Одобрить» по соседству с уже одобренными постами.\n"
     telegram.send_message(chat, head + "\n<b>Подпись (скопировать):</b>\n\n" + e(caption))
 
     thread_text = "\n\n".join(f"{i}/ {e(t)}" for i, t in enumerate(pkg.threads, 1))

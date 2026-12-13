@@ -110,6 +110,10 @@ canvas.viz{display:block;width:100%;flex:1 1 0;min-height:420px;margin-top:20px}
 .cv-paper .logo{filter:none}.cv-navy .logo,.cv-photo .logo{filter:brightness(0) invert(1)}
 .cv-title{position:absolute;left:80px;right:80px;top:200px;z-index:3;font-family:var(--display);font-weight:800;letter-spacing:-.02em;line-height:1;font-size:104px;margin:0}
 .cv-photo .cv-title span{background:#fff;color:var(--navy);padding:4px 18px;line-height:1.28;border-radius:14px;-webkit-box-decoration-break:clone;box-decoration-break:clone;font-size:88px}
+/* лица в верхней части фото — заголовок уходит вниз, тень и города переворачиваются (владелец 13.12) */
+.cv-title.bottom{top:auto;bottom:150px}
+.cv-shade.bottom{background:linear-gradient(0deg,rgba(20,24,60,.55),rgba(20,24,60,0) 45%,rgba(20,24,60,0) 80%,rgba(20,24,60,.35))}
+.cv-cities.bottom{bottom:auto;top:170px}
 .cv-cities{position:absolute;left:80px;bottom:90px;z-index:3;font-size:26px;font-weight:800;letter-spacing:.1em;text-transform:uppercase;background:#fff;color:var(--navy);padding:10px 18px;border-radius:12px}
 .cv-card{position:absolute;left:170px;right:170px;top:720px;height:560px;background:#fff;padding:16px;box-shadow:0 18px 40px rgba(60,40,20,.22);transform:rotate(2deg);z-index:2}
 .cv-card img{width:100%;height:100%;object-fit:cover;display:block}
@@ -132,12 +136,12 @@ canvas.viz{display:block;width:100%;flex:1 1 0;min-height:420px;margin-top:20px}
 {% set cimg = dphotos.get(s.photo_ref) or cover_photo or ills.get(s.illustration_id) %}
 {% set tex = cover_texture if (cover_texture != 'photo' or dphotos.get(s.photo_ref) or cover_photo) else 'paper' %}
 <section class="f cv cv-{{ tex }}" id="s{{ n }}">
-  {% if tex == 'photo' %}<img class="cv-bg" src="{{ dphotos.get(s.photo_ref) or cover_photo }}" alt=""><div class="cv-shade"></div>{% endif %}
+  {% if tex == 'photo' %}<img class="cv-bg" src="{{ dphotos.get(s.photo_ref) or cover_photo }}" alt=""><div class="cv-shade{% if cover_title_pos == 'bottom' %} bottom{% endif %}"></div>{% endif %}
   {% if tex == 'navy' %}<div class="glow"></div>{% endif %}
   <div class="cv-top"><span class="cv-rub" style="background:var(--{{ rubric_color }})">{{ rubric_title }}</span>
     <img class="logo" src="{{ assets }}/logo-horizontal.png" alt="BIG Life"></div>
-  <h1 class="cv-title">{% if tex == 'photo' %}<span>{{ s.title }}</span>{% else %}{{ s.title }}{% endif %}</h1>
-  {% if cities %}<div class="cv-cities">{{ cities|join(' · ') }}</div>{% endif %}
+  <h1 class="cv-title{% if tex == 'photo' and cover_title_pos == 'bottom' %} bottom{% endif %}">{% if tex == 'photo' %}<span>{{ s.title }}</span>{% else %}{{ s.title }}{% endif %}</h1>
+  {% if cities %}<div class="cv-cities{% if tex == 'photo' and cover_title_pos == 'bottom' %} bottom{% endif %}">{{ cities|join(' · ') }}</div>{% endif %}
   {% if tex == 'paper' and cimg %}<div class="cv-card{% if ills.get(s.illustration_id) and not dphotos.get(s.photo_ref) and not cover_photo %} ill{% endif %}"><img src="{{ cimg }}" alt=""><div class="cv-tape"></div></div>
   {% elif tex == 'navy' and cimg %}<div class="cv-ill"><img src="{{ cimg }}" alt=""></div>{% endif %}
   {% if tex == 'paper' %}<svg class="cv-deco" width="1080" height="1440"><path d="M90 1300 a120 120 0 0 1 240 0 z" fill="#c9b8f2"/><circle cx="930" cy="1250" r="46" fill="var(--{{ rubric_color }})"/></svg>{% endif %}

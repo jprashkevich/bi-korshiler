@@ -35,7 +35,8 @@ def recent_textures(post: dict, limit: int = 6) -> list[str]:
         rows = c.execute(select(db.posts.c.id, db.posts.c.slot_date, db.posts.c.slot, db.posts.c.status,
                                 db.posts.c.package)).mappings().all()
     key = _slot_key(post)
-    prior = [r for r in rows if r["id"] != post["id"] and r["status"] in ("sent", "approved", "generated")
+    # только одобренные: сгенерированные, но не вышедшие посты в сетку не попадут (владелец, 13.12)
+    prior = [r for r in rows if r["id"] != post["id"] and r["status"] == "approved"
              and _slot_key(r) < key and (r["package"] or {}).get("format") != "reels"
              and (r["package"] or {}).get("cover_texture")]
     prior.sort(key=_slot_key)
@@ -74,6 +75,39 @@ def cover_look(post: dict, rubric_key: str, photo_id: str = "") -> dict:
     tex = choose_texture(rubric_key, recent_textures(post), has_photo=bool(photo) or is_drive)
     return {"cover_texture": tex, "cover_photo": photo if tex == "photo" and not is_drive else "",
             "rubric_color": rubric.get("color", "sky")}
+
+
+def variant_looks(post: dict, rubric_key: str, photo_id: str = "") -> list[dict]:
+    """Обложка во всех допустимых фактурах: какую взять, решается после одобрения (finalize_cover)."""
+    base = cover_look(post, rubric_key, photo_id)
+    from .reels import reels_photos
+    photos = reels_photos()
+    photo = photos.get(photo_id) or (list(photos.values())[post["id"] % len(photos)] if photos else "")
+    is_drive = writer.load_yaml("rubrics.yaml")["rubrics"][rubric_key].get("source") == "drive"
+    out = []
+    for tex in ("paper", "photo", "navy"):
+        if tex == "photo" and not (photo or is_drive):
+            continue
+        out.append({**base, "cover_texture": tex, "cover_photo": photo if tex == "photo" and not is_drive else ""})
+    return out
+
+
+def finalize_cover(post: dict) -> tuple[str, list[str]] | None:
+    """После «Одобрить»: фактура по правилу соседства среди уже одобренных постов и подмена первого слайда.
+    None — подменять нечем (варианты не сохранились после перезапуска) или менять не нужно."""
+    pkg = post["package"] or {}
+    variants = pkg.get("cover_variants") or {}
+    if pkg.get("format") == "reels" or not variants:
+        return None
+    rubric = writer.load_yaml("rubrics.yaml")["rubrics"][post["rubric"]]
+    tex = choose_texture(post["rubric"], recent_textures(post), has_photo="photo" in variants)
+    path = variants.get(tex)
+    if not path or not Path(path).exists():
+        log.info("Обложка %s для поста %s не найдена — остаётся черновая", tex, post["id"])
+        return None
+    files = list(post["files"])
+    files[0] = path
+    return tex, files
 
 
 # ---------- превью ленты ----------

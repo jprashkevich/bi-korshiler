@@ -32,6 +32,8 @@ def main() -> None:
     rv.add_argument("--format", choices=["5", "6"], help="Формат монтажа Reels для этой пересборки (сравнение вариантов)")
     vt = sub.add_parser("voicetest", help="5 вариантов озвучки фрагмента поста в Telegram")
     vt.add_argument("post_id", type=int)
+    tx = sub.add_parser("texts", help="Тексты последних N постов (для разбора тона)")
+    tx.add_argument("n", type=int, nargs="?", default=8)
     sp = sub.add_parser("spend", help="Расход API за последние N дней (по умолчанию сегодня), по постам")
     sp.add_argument("days", type=int, nargs="?", default=1)
     show = sub.add_parser("show", help="Напечатать пакет поста (тексты) в лог")
@@ -80,6 +82,18 @@ def main() -> None:
             os.environ["REELS_FORMAT"] = args.format
         pipeline.revisualize(args.post_id)
         print("revisual", args.post_id)
+    elif args.cmd == "texts":
+        from sqlalchemy import select
+        with db.engine.begin() as c:
+            rows = c.execute(select(db.posts).order_by(db.posts.c.id.desc()).limit(args.n)).mappings().all()
+        for r in rows:
+            p = r["package"] or {}
+            print(f"=== #{r['id']} {r['rubric']} {r['status']} | {p.get('headline', '')}")
+            for s_ in p.get("slides", []):
+                print(f"[{s_.get('type')}] {s_.get('title', '')} — {s_.get('text', '')}")
+            for s_ in p.get("scenes", []):
+                print(f"[voice] {s_.get('voice', '')}")
+            print("[caption]", (p.get("caption_ru") or "").replace("\n", " / ")[:900])
     elif args.cmd == "spend":
         from datetime import date, timedelta
         from sqlalchemy import func, select

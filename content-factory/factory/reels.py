@@ -451,6 +451,26 @@ def build_shots(cuts: list[dict], sb, words: list[dict], subs: list[dict], hook_
     return out, vizs
 
 
+def face_layout(shots: list[dict], hook_end: float) -> None:
+    """Хук и субтитры уходят с лиц на фото (владелец 13.12): хук — вверх или ниже середины,
+    субтитры — вниз или вверх кадра, смотря где на снимке нет лиц."""
+    from urllib.parse import unquote, urlparse
+    from . import faces
+    for x in shots:
+        if x.get("type") != "full" or not x.get("uri"):
+            continue
+        src = Path(unquote(urlparse(x["uri"]).path))
+        if src.suffix in (".webm", ".mp4"):          # видео — смотрим на кадр из середины
+            frame = src.with_suffix(".face.jpg")
+            if not frame.exists():
+                subprocess.run([imageio_ffmpeg.get_ffmpeg_exe(), "-y", "-loglevel", "error", "-ss", "1.0", "-i", str(src),
+                                "-frames:v", "1", str(frame)], check=False)
+            src = frame
+        if x["start"] < hook_end - 0.05:
+            x["hook_pos"] = faces.pick_zone(src, 1080, 1920, {"top": (0.13, 0.36), "low": (0.50, 0.72)})
+        x["sub_pos"] = faces.pick_zone(src, 1080, 1920, {"bottom": (0.71, 0.79), "top": (0.14, 0.25)})
+
+
 def directed_html6(pkg: ReelPackage, subs: list[dict], tl: list[dict], total: float,
                    pictures: dict | None, clips: list[dict], item: dict | None) -> tuple[str, list]:
     """Формат 6 (config/reels-motion-v6.md): весь экран, движение в каждом кадре, метафора главами."""
@@ -465,6 +485,7 @@ def directed_html6(pkg: ReelPackage, subs: list[dict], tl: list[dict], total: fl
     shots, vizs = build_shots(cuts, sb, words, subs, hook_end, total)
     if not shots:
         raise RuntimeError("в раскадровке нет кадров")
+    face_layout(shots, hook_end)
     accents_js = [{"t": round(director.word_time(words, a.word), 2), "motion": a.motion} for a in sb.accents]
     final = next((x["start"] for x in shots if x["type"] == "chapter" and x["chapter"] == len(vizs) - 1), None)
     if final and not any(a["motion"] == "flash" for a in accents_js):
@@ -473,10 +494,11 @@ def directed_html6(pkg: ReelPackage, subs: list[dict], tl: list[dict], total: fl
     import zlib
     html = _env.get_template("reels6.html.j2").render(
         accent=pkg.accent, accent2=SECOND_ACCENT.get(pkg.accent, "periwinkle"), hook=hook, shots=shots,
-        shots_js=[{k: x[k] for k in ("type", "start", "end", "text", "chapter") if k in x} for x in shots],
+        shots_js=[{k: x[k] for k in ("type", "start", "end", "text", "chapter", "hook_pos", "sub_pos") if k in x} for x in shots],
         chapters_js=vizs, accents_js=accents_js,
         theme_icons=(sb.theme_icons or [c["icon"] for c in vizs] or ["person"])[:2], hook_end=hook_end, total=total,
         subtitles=subs, source=sb.source or pkg.source_line[:60], seed=zlib.crc32(pkg.headline.encode()) % 100000,
+        hook_pos="low" if any(x.get("hook_pos") == "low" for x in shots) else "top",
         art_js=(TEMPLATES_DIR / "dataart.js").read_text(encoding="utf-8"), assets=(TEMPLATES_DIR / "assets").resolve().as_uri())
     events = [("whoosh", max(hook_end - 0.2, 0))] + [("whoosh", max(a["t"] - 0.2, 0)) for a in accents_js if a["motion"] == "flash"]
     events += [("pop" if x["type"] == "number" else "paper", x["start"]) for x in shots

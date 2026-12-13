@@ -675,3 +675,39 @@ def test_purely_medical_topics_are_skipped():
     assert not is_medical({"title": "Одиночество и деменция: соседи как защита", "score_data": {}})
     assert is_medical({"title": "Как соседи помогают", "score_data": {"medical": True}})
     assert not is_medical({"title": "Symptoms of dementia", "score_data": {"medical": False}})
+
+
+def test_final_cover_counts_only_approved_posts(tmp_path):
+    """Владелец 13.12: обложка выбирается после одобрения по соседству только с одобренными постами —
+    сгенерированные, но не вышедшие посты в сетку не попадают и правило не сбивают."""
+    from factory import db, feed
+    db.init()
+    def add(status, tex, slot_date, files=None, variants=None):
+        with db.engine.begin() as c:
+            return c.execute(db.posts.insert().values(
+                rubric="science", slot_date=slot_date, slot=0, status=status, files=files or [],
+                package={"format": "carousel", "cover_texture": tex, **({"cover_variants": variants} if variants else {})},
+                feedback=[], created_at=db.now(), updated_at=db.now())).inserted_primary_key[0]
+    add("approved", "paper", "2031-01-01"); add("approved", "paper", "2031-01-02")
+    add("generated", "navy", "2031-01-03")                       # не одобрен — не считается
+    v = {t: str(tmp_path / f"cover-{t}.png") for t in ("paper", "navy")}
+    for f in v.values():
+        open(f, "wb").write(b"x")
+    pid = add("approved", "paper", "2031-01-04", files=["draft.png", "s2.png"], variants=v)
+    tex, files = feed.finalize_cover(db.get_post(pid))
+    assert tex == "navy" and files == [v["navy"], "s2.png"]     # третья «бумага» подряд запрещена правилом
+
+
+def test_text_zone_avoids_faces(tmp_path, monkeypatch):
+    """Владелец 13.12: текст не ложится на лица — выбирается зона, где лиц нет; нет лиц — обычное место."""
+    from PIL import Image
+    from factory import faces
+    img = tmp_path / "p.jpg"
+    Image.new("RGB", (900, 1200), "gray").save(img)          # 3:4, как обложка
+    zones = {"top": (0.12, 0.48), "bottom": (0.55, 0.92)}
+    monkeypatch.setattr(faces, "boxes", lambda src: [faces.Box(x0=0.4, y0=0.15, x1=0.6, y1=0.35)])
+    assert faces.pick_zone(img, 1080, 1440, zones) == "bottom"
+    monkeypatch.setattr(faces, "boxes", lambda src: [faces.Box(x0=0.4, y0=0.6, x1=0.6, y1=0.8)])
+    assert faces.pick_zone(img, 1080, 1440, zones) == "top"
+    monkeypatch.setattr(faces, "boxes", lambda src: [])
+    assert faces.pick_zone(img, 1080, 1440, zones) == "top"

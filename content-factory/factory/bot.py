@@ -8,7 +8,7 @@ import time
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
-from . import db, instagram, pipeline, sheets, telegram, threads
+from . import db, feed, instagram, pipeline, sheets, telegram, threads
 from .settings import chat_id, env_problem, settings
 
 log = logging.getLogger(__name__)
@@ -49,6 +49,7 @@ def on_callback(cb: dict) -> None:
                 telegram.send_message(chat, f"Пост #{post['id']} одобрен, но тред в Threads не опубликован: "
                                             f"{e(str(exc))[:400]}", reply_to=msg_id)
         db.update_post(post["id"], status="approved", threads_ids=ids)
+        final_cover(db.get_post(post["id"]), chat, msg_id)
         done = f"Пост #{post['id']} одобрил(а) {who}."
         if ids:
             done += f" Тред в Threads опубликован ({len(ids)} сообщ.)."
@@ -95,6 +96,29 @@ def _queue_at_slot(post: dict) -> datetime:
     at = max(pipeline.slot_datetime(post), datetime.now(timezone.utc))   # одобрили после слота — публикуем сразу
     instagram.queue(post["id"], at)
     return at
+
+
+TEXTURE_RU = {"paper": "бумага", "photo": "фото", "navy": "тёмно-синяя"}
+
+
+def final_cover(post: dict, chat, msg_id: int) -> None:
+    """Обложка карусели выбирается только после одобрения — по соседству с уже одобренными постами:
+    раньше её фактура считалась так, будто выйдет каждый сгенерированный пост, и лента теряла стиль."""
+    from pathlib import Path
+    try:
+        res = feed.finalize_cover(post)
+        if not res:
+            return
+        tex, files = res
+        pkg = {**post["package"], "cover_texture": tex, "cover_final": True}
+        db.update_post(post["id"], package=pkg, files=files)
+        if instagram.enabled():
+            instagram.store_media(post["id"], files, False)
+        prev = feed.preview(Path(files[0]), Path(files[0]).parent / "feed-final.jpg")
+        caption = f"Пост #{post['id']}: обложка по правилу ленты — {TEXTURE_RU.get(tex, tex)}."
+        telegram.send_photo(chat, prev or Path(files[0]), caption=caption + (" Так встанет в сетку." if prev else ""))
+    except Exception:
+        log.exception("Финальная обложка поста %s", post["id"])
 
 
 def after_approve(post: dict, chat, msg_id: int, done: str) -> None:

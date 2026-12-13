@@ -112,7 +112,7 @@ const SUBS = {{ subtitles | tojson }};
 const SHOTS = {{ shots_js | tojson }};     // [{type, start, end, text, chapter}]
 const CHAPTERS = {{ chapters_js | tojson }}; // главы данных по порядку (DataChapter)
 const ACCENTS = {{ accents_js | tojson }};
-const HOOK_END = {{ hook_end }}, TOTAL = {{ total }}, SEED = {{ seed }};
+const HOOK_END = {{ hook_end }}, TOTAL = {{ total }}, SEED = {{ seed }}, HOOK_POS = {{ hook_pos | tojson }};
 const THEME = {{ theme_icons | tojson }};   // значки предмета ролика для фона карточек
 const BG = [[150, 330, 150], [930, 420, 110], [120, 1250, 120], [950, 1180, 170], [540, 1560, 90], [820, 760, 70]];
 const FLASHES = [HOOK_END].concat(ACCENTS.filter(a => a.motion === 'flash').map(a => a.t));
@@ -172,7 +172,7 @@ window.seek = function (t) {
     }
     const inner = el.querySelector('.inner'), drop = ease(lt / 0.35);
     // в хуке сверху крупный текст: карточка уходит ниже и мельче, чтобы не перекрывать его
-    const hk = s.start < HOOK_END - 0.05 ? 1 : 0, sh = 300 * hk, ks = hk ? 0.72 : 1;
+    const hk = s.start < HOOK_END - 0.05 ? 1 : 0, sh = hk * (HOOK_POS === 'low' ? -280 : 300), ks = hk ? 0.72 : 1;
     inner.style.transform = `translate(-50%, -50%) translateY(${(1 - drop) * 120 - 40 * p + sh}px) scale(${ks * (1.06 - 0.06 * drop + 0.05 * p) * (1 + 0.1 * punch)}) rotate(${(k % 2 ? -1 : 1) * 3 * (1 - drop)}deg)`;
     if (s.type === 'kinetic') {
       el.querySelectorAll('.kin .w').forEach((w, j) => { const q = ease((lt - 0.07 * j) / 0.2); w.style.opacity = q; w.style.transform = `translateY(${(1 - q) * 40}px)`; });
@@ -217,6 +217,10 @@ window.seek = function (t) {
   // хук печатается по словам
   const hk = document.getElementById('hook');
   hk.classList.toggle('on-photo', onPhoto);
+  // лица на фото: хук опускается ниже середины, субтитры поднимаются наверх (владелец 13.12)
+  const curShot = cur >= 0 ? SHOTS[cur] : {};
+  hk.style.top = HOOK_POS === 'low' ? '960px' : '290px';      // одно место на весь хук — без прыжков
+  document.getElementById('sub').style.top = curShot.sub_pos === 'top' ? '300px' : '1390px';
   hk.style.opacity = 1 - ease((t - HOOK_END + 0.1) / 0.2);
   hk.querySelectorAll('.w').forEach((w, k) => { const q = ease((t - 0.09 * k) / 0.18); w.style.opacity = q; w.style.transform = `translateY(${(1 - q) * 40}px) scale(${1.15 - 0.15 * q})`; });
   // субтитры

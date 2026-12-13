@@ -88,8 +88,15 @@ def render_html(pkg: PostPackage, rubric_title: str, pictures: dict | None = Non
                 drive_photos: dict | None = None, photo_city: dict | None = None,
                 cities: list | None = None, look: dict | None = None) -> str:
     look = {"cover_texture": "paper", "cover_photo": "", "rubric_color": "sky", **(look or {})}
+    # обложка-фото: заголовок туда, где нет лиц (сверху по умолчанию, иначе снизу)
+    title_pos = "top"
+    if look["cover_texture"] == "photo" and pkg.slides:
+        src = (drive_photos or {}).get(pkg.slides[0].photo_ref) or look["cover_photo"]
+        if src:
+            from . import faces
+            title_pos = faces.pick_zone(src, 1080, 1440, {"top": (0.12, 0.48), "bottom": (0.55, 0.92)})
     return _env.get_template("carousel.html.j2").render(
-        **look,
+        **look, cover_title_pos=title_pos,
         bgs=backgrounds(pkg.slides), accent2=SECOND_ACCENT.get(pkg.accent, "periwinkle"),
         photo_city=photo_city or {}, cities=cities or [],
         dphotos={k: Path(v).resolve().as_uri() for k, v in (drive_photos or {}).items()},
@@ -108,7 +115,7 @@ def render_html(pkg: PostPackage, rubric_title: str, pictures: dict | None = Non
 
 def render(pkg: PostPackage, rubric_title: str, name: str, pictures: dict | None = None,
            drive_photos: dict | None = None, photo_city: dict | None = None,
-           cities: list | None = None, look: dict | None = None) -> list[Path]:
+           cities: list | None = None, look: dict | None = None, variants: list[dict] | None = None) -> list[Path]:
     out_dir = OUTPUT_DIR / name
     out_dir.mkdir(parents=True, exist_ok=True)
     html_path = out_dir / "carousel.html"
@@ -127,6 +134,16 @@ def render(pkg: PostPackage, rubric_title: str, name: str, pictures: dict | None
             path = out_dir / f"slide-{i:02d}.png"
             page.locator(f"#s{i}").screenshot(path=str(path))
             files.append(path)
+        # варианты обложки в других фактурах: финальную выбирают после «Одобрить» по уже одобренным постам
+        # (владелец 13.12: обложки подбирались так, будто выйдет каждый пост, и лента теряла стиль)
+        for v in variants or []:
+            vpath = out_dir / f"cover-{v['cover_texture']}.png"
+            vhtml = out_dir / f"cover-{v['cover_texture']}.html"
+            vhtml.write_text(render_html(pkg, rubric_title, pictures, drive_photos, photo_city, cities, v), encoding="utf-8")
+            page.goto(vhtml.resolve().as_uri(), wait_until="networkidle")
+            page.evaluate("document.fonts.ready")
+            page.wait_for_function("document.body.dataset.fitted === '1'", timeout=15000)
+            page.locator("#s1").screenshot(path=str(vpath))
         browser.close()
     log.info("Отрендерено %s слайдов в %s", len(files), out_dir)
     return files
