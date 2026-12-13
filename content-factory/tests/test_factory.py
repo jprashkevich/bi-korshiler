@@ -711,3 +711,19 @@ def test_text_zone_avoids_faces(tmp_path, monkeypatch):
     assert faces.pick_zone(img, 1080, 1440, zones) == "top"
     monkeypatch.setattr(faces, "boxes", lambda src: [])
     assert faces.pick_zone(img, 1080, 1440, zones) == "top"
+
+
+def test_voice_check_applies_only_safe_fixes(monkeypatch):
+    """«Сказал бы так человек?»: правка применяется, только если цифры и цитаты не тронуты."""
+    import json
+    from factory import editor, llm
+    from factory.models import PostPackage
+    pkg = PostPackage.model_validate(json.loads((HERE / "fixtures/sample_package.json").read_text()))
+    s0 = pkg.slides[1].text
+    assert len(s0) > 20
+    phrase = s0[:20]
+    fixes = editor.VoiceFixes(fixes=[editor.VoiceFix(original=phrase, rewrite="Просто и по-человечески", habit="калька"),
+                                     editor.VoiceFix(original="31 год", rewrite="тридцать лет", habit="калька")])
+    monkeypatch.setattr(llm, "ask", lambda *a, **k: fixes)
+    out, applied = editor.voice_check(pkg)
+    assert out.slides[1].text.startswith("Просто и по-человечески") and len(applied) == 1

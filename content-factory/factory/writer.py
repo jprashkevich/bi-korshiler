@@ -5,6 +5,7 @@ import json
 import logging
 
 import yaml
+from pydantic import BaseModel, Field
 
 from . import ingest, llm
 from .models import PostPackage
@@ -64,7 +65,8 @@ def system_prompt() -> str:
 
 ## Как устроена карусель
 - Первый слайд — cover с хуком: интрига, контринтуитивный факт или узнаваемая ситуация из жизни во дворе. До 70 символов.
-- Последний слайд — cta: вывод одной фразой и призыв сохранить пост или отправить соседу.
+- Последний слайд — cta: что сделать на этой неделе, конкретно, и призыв сохранить пост или отправить соседу.
+  Не красивая фраза-итог и не афоризм («книга не заменит соседа, но…», «цепочку молчания рвёт один голос»).
   eyebrow cta — текст кнопки (например «Скачайте BIG App»). Источник на слайдах не пишем: он идёт в подпись.
 - Название рубрики уже стоит на обложке отдельной меткой: eyebrow обложки его не повторяет
   (пиши тип материала или интригу: «Исследование», «Эксперимент», «Цифра недели»).
@@ -103,6 +105,36 @@ def system_prompt() -> str:
 """
 
 
+NOTES_RULES = """Ты готовишь черновые заметки для автора научно-популярного паблика. Перескажи факты англоязычной
+статьи по-русски сухими пунктами: кто исследовал (имена, должности, организации), где и когда, сколько людей
+и сколько лет, как измеряли, все цифры с единицами, главные находки, детали историй (кто, возраст, что сделал),
+смысл цитат простыми словами, оговорки авторов. Ничего не украшай, не делай выводов и не переноси английские
+обороты: пиши так, как пишут быстрые заметки для себя. Не добавляй ничего, чего нет в статье."""
+
+
+class FactNotes(BaseModel):
+    notes: list[str] = Field(description="Факты статьи короткими русскими пунктами, без выводов и украшений")
+
+
+def russian_notes(item: dict | None, article: str) -> str:
+    """Англоязычный источник → русские заметки «кто, что, сколько», текст пишется уже по ним.
+    Почему (владелец 13.12, разбор тона): автор, читающий английский текст, переносит его обороты —
+    «делает странную штуку», «по одному компромиссу за раз». Русские источники идут как есть."""
+    import re as _re
+    if not item:
+        return article
+    src = f"{item['title']}\n{item.get('summary') or ''}\n{article or ''}"
+    if len(_re.findall("[А-Яа-яЁё]", src)) >= len(_re.findall("[A-Za-z]", src)):
+        return article
+    try:
+        res = llm.ask(FactNotes, system=NOTES_RULES, user=src[:20000], model=settings.writer_model, effort="low")
+    except Exception as exc:          # без заметок пишем по оригиналу, как раньше
+        log.info("Русские заметки по источнику не собраны: %s", exc)
+        return article
+    return ("Факты из статьи — русский пересказ; формулировки придумывай свои, оригинал не переводи дословно:\n- "
+            + "\n- ".join(res.notes))
+
+
 def build_user_prompt(rubric_key: str, item: dict | None, article: str, feedback: list[str],
                       previous: dict | None) -> str:
     rubric = load_yaml("rubrics.yaml")["rubrics"][rubric_key]
@@ -130,7 +162,7 @@ def build_user_prompt(rubric_key: str, item: dict | None, article: str, feedback
 
 def write(rubric_key: str, item: dict | None, feedback: list[str] | None = None,
           previous: dict | None = None) -> PostPackage:
-    article = ingest.fetch_article_text(item["url"]) if item else ""
+    article = russian_notes(item, ingest.fetch_article_text(item["url"]) if item else "")
     pkg = llm.ask(PostPackage, system=system_prompt(),
                   user=build_user_prompt(rubric_key, item, article, feedback or [], previous),
                   model=settings.writer_model, effort=settings.writer_effort)
@@ -180,7 +212,9 @@ Reels публикуются как пробные: сначала их видя
   что делали, сколько людей и лет. Детали делают историю: год, город, срок, как измеряли.
 - Данные — развязка истории: главная цифра появляется, когда зритель уже хочет её узнать.
 - Затем смысл для нас: что это значит для жизни рядом с соседями, без морали.
-- Финал — мысль-наблюдение, перекликается с хуком. Призыва голосом нет: «отправь соседу» — только в подписи.
+- Финал — конкретная деталь или простое действие из этой истории, сказанное обычными словами («Проктор не удалил
+  соцсети, просто убрал их с первого экрана»). Без красивой фразы-итога: никаких афоризмов, обобщений
+  «выходит, …», «так и …», «по одному X за раз». Призыва голосом нет: «отправь соседу» — только в подписи.
 - Тон спокойный, журналистский, разговорный, местами с лёгкой иронией. Рассказ о других людях в третьем лице;
   к зрителю обращаешься редко и только по делу.
 - Эксперт с именем и ролью — сцена person: name_ru и role_ru, как подпись в кадре «Имя, роль».
@@ -377,7 +411,7 @@ def plan_visuals(pkg, item: dict | None = None):
 def write_reel(rubric_key: str, item: dict | None, feedback: list[str] | None = None,
                previous: dict | None = None, reel_format: str = "myth", plan: dict | None = None):
     from .models import ReelPackage
-    article = ingest.fetch_article_text(item["url"]) if item else ""
+    article = russian_notes(item, ingest.fetch_article_text(item["url"]) if item else "")
     user = build_user_prompt(rubric_key, item, article, feedback or [], previous)
     user = user.replace("Формат: карусель", "Формат: Reels-ролик, а не карусель (количество слайдов игнорируй)", 1)
     plan = plan or {"reel_format": reel_format, "voice_mode": "voice", "length": "mid", "viz": "dots"}

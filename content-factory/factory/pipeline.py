@@ -194,7 +194,9 @@ def proofread(pkg):
     """Вычитка по тону бренда и правилам humanizer-ru (можно выключить EDITOR_ENABLED=0)."""
     if not settings.editor_enabled:
         return pkg, []
-    return editor.edit(pkg)
+    pkg, issues = editor.edit(pkg)
+    pkg, _ = editor.voice_check(pkg)       # «сказал бы так человек?» — последним, после всех правок
+    return pkg, issues
 
 
 def find_pictures(pkg, frames) -> dict:

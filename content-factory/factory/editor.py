@@ -21,6 +21,13 @@ log = logging.getLogger(__name__)
 # Детерминированные запреты: то, что после вычитки не должно остаться ни в одном тексте
 BANNED = [
     (r"—", "длинное тире"),
+    # дежурные фразы и кальки из разбора постов #43–#52 (владелец 13.12: «нечеловечески сформулированные фразы»)
+    (r"(?i)магии (тут|здесь) никакой", "«магии тут никакой»"),
+    (r"(?i)звучит как парадокс", "«звучит как парадокс»"),
+    (r"(?i)дела[её]т с нами странную штуку", "калька «делает с нами странную штуку»"),
+    (r"(?i)\bпо одному [а-яё]+ за раз\b", "калька «по одному … за раз»"),
+    (r"(?i)\bв конце дня\b", "калька «в конце дня»"),
+    (r"(?i)\bсделать разницу\b", "калька «сделать разницу»"),
     (r"\bне просто\b[^.!?]{0,60}\bа\b", "«не просто…, а…»"),
     (r"\bне только\b[^.!?]{0,60}\bно и\b", "«не только…, но и…»"),
     (r"\bв современном мире\b", "«в современном мире»"),
@@ -224,3 +231,80 @@ def review_reel(pkg, source: str = ""):
     # правил много (humanizer-ru + ремесло Reels): с лимитом 16k ответ обрезался на размышлениях
     return llm.ask(ReelReview, system=system, user=user, model=settings.writer_model, effort=settings.editor_effort,
                    max_tokens=32000)
+
+
+# ---------- проверка «сказал бы так человек?» (владелец 13.12) ----------
+
+class VoiceFix(BaseModel):
+    original: str = Field(description="Фраза из текста дословно, символ в символ (можно часть предложения)")
+    rewrite: str = Field(description="Как сказал бы живой человек: те же факты и цифры, простые слова")
+    habit: Literal["афоризм", "калька", "абстракция", "дежурная", "логика"] = Field(description="Какая привычка нейросети")
+
+
+class VoiceFixes(BaseModel):
+    fixes: list[VoiceFix] = Field(description="Только фразы, которые так не сказал бы человек; хорошие не трогать")
+
+
+def _strings(node, out: list[str]) -> None:
+    if isinstance(node, str):
+        if len(node) > 15:
+            out.append(node)
+    elif isinstance(node, dict):
+        for k, v in node.items():
+            if k not in ("hashtags", "source_line", "fact_check", "summary_kz", "summary_uz", "people", "hook_options"):
+                _strings(v, out)
+    elif isinstance(node, list):
+        for v in node:
+            _strings(v, out)
+
+
+def _replace(node, old: str, new: str):
+    if isinstance(node, str):
+        return node.replace(old, new, 1) if old in node else node
+    if isinstance(node, dict):
+        return {k: (v if k in ("hashtags", "source_line", "fact_check") else _replace(v, old, new)) for k, v in node.items()}
+    if isinstance(node, list):
+        return [_replace(v, old, new) for v in node]
+    return node
+
+
+def voice_check(pkg):
+    """Последний проход: находит фразы, которые так не сказал бы человек, и переписывает только их.
+    Почему отдельный проход, а не ещё одно правило автору: автор не замечает своих привычек (афоризмы,
+    кальки с английского источника); узкая задача «найди и перепиши фразу» решается надёжнее."""
+    import json
+    import re as _re
+    rules = (CONFIG_DIR / "voice-check.md").read_text(encoding="utf-8")
+    brand = (CONFIG_DIR / "brand.md").read_text(encoding="utf-8")
+    texts: list[str] = []
+    _strings(pkg.model_dump(), texts)
+    if not texts:
+        return pkg, []
+    try:
+        res = llm.ask(VoiceFixes, system=f"{rules}\n\n## Голос бренда\n{brand}",
+                      user="Тексты поста (JSON-список). Найди фразы, которые так не сказал бы человек:\n\n"
+                           + json.dumps(texts, ensure_ascii=False),
+                      model=settings.writer_model, effort=settings.editor_effort, max_tokens=16000)
+    except Exception as exc:          # проверка не должна ронять пост
+        log.warning("Проверка «сказал бы так человек» не удалась: %s", exc)
+        return pkg, []
+    data, applied = pkg.model_dump(), []
+    digits = lambda t: sorted(_re.findall(r"\d+", t))
+    for f in res.fixes:
+        if not f.original or f.original == f.rewrite or digits(f.original) != digits(f.rewrite):
+            continue                       # цифры менять нельзя — такую правку пропускаем
+        if "«" in f.original and f.original.count("«") != f.rewrite.count("«"):
+            continue                       # цитаты — чужие слова
+        new = _replace(data, f.original, f.rewrite)
+        if new == data:
+            continue
+        try:                               # правка, из-за которой текст вылез за лимит поля, не применяется
+            type(pkg).model_validate(new)
+        except Exception:
+            continue
+        data = new
+        applied.append(f"{f.habit}: «{f.original}» → «{f.rewrite}»")
+    out = type(pkg).model_validate(data)
+    for a in applied:
+        log.info("Тон: %s", a)
+    return out, applied
