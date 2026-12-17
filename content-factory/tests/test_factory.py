@@ -419,7 +419,7 @@ def test_instagram_publish_carousel(tmp_path, monkeypatch):
     creates = [p for m, path, p in calls if path == "42/media"]
     assert len(creates) == 4 and all(p["image_url"].startswith("https://media.example/m/") for p in creates[:3])
     assert creates[3]["media_type"] == "CAROUSEL" and len(creates[3]["children"].split(",")) == 3
-    assert instagram.graph() == "https://graph.facebook.com/v21.0"
+    assert instagram.graph() == "https://graph.facebook.com/v27.0"
 
 
 def test_instagram_queue_waits_for_slot(tmp_path, monkeypatch):

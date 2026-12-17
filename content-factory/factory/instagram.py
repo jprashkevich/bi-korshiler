@@ -29,7 +29,7 @@ from . import db
 from .settings import env
 
 log = logging.getLogger(__name__)
-VERSION = "v21.0"
+VERSION = "v27.0"
 CAPTION_LIMIT = 2200
 HASHTAG_LIMIT = 30
 
