@@ -1,0 +1,10 @@
+{
+  "style": "Tilt-shift miniatures",
+  "title": "One for the Road",
+  "action": "A split grocery bag scatters oranges across a busy crossing until a cyclist traps one under a shoe.",
+  "mechanism": "Gather a disk of defocused light on a tilted plane through the crossing. Keep the sharp slice on the moving tyre before carrying it down to the orange and raised foot.",
+  "risk": "A horizontal blur band flattens the street. Check the focus split across both wheels of a single bicycle.",
+  "poster": 63,
+  "control": "STUDY_CONTROL=1 stops down to deep focus across the street.",
+  "transfer": "Luggage porters push brass carts out of focus as a suitcase slides towards the end of a platform."
+}
