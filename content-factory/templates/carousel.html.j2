@@ -133,16 +133,16 @@ canvas.viz{display:block;width:100%;flex:1 1 0;min-height:420px;margin-top:20px}
 {% if s.type == 'cover' %}
 {# Обложка — единая грамматика для трёх фактур (бумага / фото / navy): метка рубрики слева вверху цветом рубрики,
    логотип справа вверху, заголовок в одной зоне, картинка снизу. Так лента читается как система при любых сдвигах сетки. #}
-{% set cimg = dphotos.get(s.photo_ref) or cover_photo or ills.get(s.illustration_id) %}
+{% set cimg = dphotos.get(s.photo_ref) or cover_photo or ills.get(s.illustration_id) or card_photo %}
 {% set tex = cover_texture if (cover_texture != 'photo' or dphotos.get(s.photo_ref) or cover_photo) else 'paper' %}
-<section class="f cv cv-{{ tex }}" id="s{{ n }}">
+<section class="f cv cv-{{ tex }}" id="s{{ n }}" data-heads='{{ (cover_heads if tex == "photo" else []) | tojson }}'>
   {% if tex == 'photo' %}<img class="cv-bg" src="{{ dphotos.get(s.photo_ref) or cover_photo }}" alt=""><div class="cv-shade{% if cover_title_pos == 'bottom' %} bottom{% endif %}"></div>{% endif %}
   {% if tex == 'navy' %}<div class="glow"></div>{% endif %}
   <div class="cv-top"><span class="cv-rub" style="background:var(--{{ rubric_color }})">{{ rubric_title }}</span>
     <img class="logo" src="{{ assets }}/logo-horizontal.png" alt="BIG Life"></div>
   <h1 class="cv-title{% if tex == 'photo' and cover_title_pos == 'bottom' %} bottom{% endif %}">{% if tex == 'photo' %}<span>{{ s.title }}</span>{% else %}{{ s.title }}{% endif %}</h1>
   {% if cities %}<div class="cv-cities{% if tex == 'photo' and cover_title_pos == 'bottom' %} bottom{% endif %}">{{ cities|join(' · ') }}</div>{% endif %}
-  {% if tex == 'paper' and cimg %}<div class="cv-card{% if ills.get(s.illustration_id) and not dphotos.get(s.photo_ref) and not cover_photo %} ill{% endif %}"><img src="{{ cimg }}" alt=""><div class="cv-tape"></div></div>
+  {% if tex == 'paper' and cimg %}<div class="cv-card{% if ills.get(s.illustration_id) and not dphotos.get(s.photo_ref) and not cover_photo %} ill{% endif %}"><img src="{{ cimg }}" alt=""{% if cimg == card_photo %} style="object-position:50% {{ card_y }}%"{% endif %}><div class="cv-tape"></div></div>
   {% elif tex == 'navy' and cimg %}<div class="cv-ill"><img src="{{ cimg }}" alt=""></div>{% endif %}
   {% if tex == 'paper' %}<svg class="cv-deco" width="1080" height="1440"><path d="M90 1300 a120 120 0 0 1 240 0 z" fill="#c9b8f2"/><circle cx="930" cy="1250" r="46" fill="var(--{{ rubric_color }})"/></svg>{% endif %}
 </section>
@@ -173,11 +173,12 @@ canvas.viz{display:block;width:100%;flex:1 1 0;min-height:420px;margin-top:20px}
 {% elif s.type == 'insight' %}
 <section class="f bg-light" id="s{{ n }}">
   <div class="hd">{{ tagline(s, n) }}</div>
-  <div class="ct{% if not (ills.get(s.illustration_id) or photo) %} mid{% endif %}">
+  {% set ph = slide_media.get(loop.index0) %}
+  <div class="ct{% if not (ills.get(s.illustration_id) or ph) %} mid{% endif %}">
     <h2>{{ s.title }}</h2>
     {% if s.text %}<p>{{ s.text }}</p>{% endif %}
     {% if ills.get(s.illustration_id) %}<div class="media ill"><img src="{{ ills[s.illustration_id] }}" alt=""></div>
-    {% elif photo %}<div class="media"><img src="{{ photo }}" alt=""></div>{% endif %}
+    {% elif ph %}<div class="media"><img src="{{ ph.uri }}" alt="" style="object-position:50% {{ ph.y }}%"></div>{% endif %}
   </div>
   {{ footer(n) }}
 </section>
@@ -308,8 +309,52 @@ canvas.viz{display:block;width:100%;flex:1 1 0;min-height:420px;margin-top:20px}
     });
   };
 })();
+// Обложка: заголовок стоит поверх картинки абсолютно, поэтому общая подгонка его не видит — отдельная.
+// Заголовок уменьшается, пока не перестанет заходить на карточку или иллюстрацию и на головы людей на фото;
+// бумажная карточка в крайнем случае опускается. Не вышло — сигнал сократить заголовок (владелец 28.12).
+window.fitCover = function (sec, n) {
+  const h = sec.querySelector('.cv-title'); if (!h) return;
+  const t = h.querySelector('span') || h;
+  const heads = JSON.parse(sec.dataset.heads || '[]');
+  const top = sec.querySelector('.cv-top');
+  const S = sec.getBoundingClientRect();
+  const rel = r => ({l: r.left - S.left, t: r.top - S.top, r: r.right - S.left, b: r.bottom - S.top});
+  const bad = () => {
+    const hb = rel(h.getBoundingClientRect());
+    const media = sec.querySelector('.cv-card, .cv-ill');
+    if (media && hb.b > rel(media.getBoundingClientRect()).t - 36) return 'media';
+    if (top && hb.t < rel(top.getBoundingClientRect()).b + 24) return 'media';
+    const lines = [...t.getClientRects()].map(rel);
+    if (heads.some(f => lines.some(r => r.l < f[2] && r.r > f[0] && r.t < f[3] && r.b > f[1]))) return 'face';
+    return '';
+  };
+  const base = parseFloat(getComputedStyle(t).fontSize);
+  const shrink = () => {
+    t.style.fontSize = base + 'px';
+    for (let g = 0; g < 30 && bad(); g++) {
+      const fs = parseFloat(getComputedStyle(t).fontSize);
+      if (fs * 0.94 < 60) break;
+      t.style.fontSize = (fs * 0.94) + 'px';
+    }
+  };
+  shrink();
+  if (bad() === 'face') {                 // лицо не освободилось — пробуем другую зону фото
+    const flip = () => sec.querySelectorAll('.cv-title,.cv-shade,.cv-cities').forEach(el => el.classList.toggle('bottom'));
+    flip(); shrink();
+    if (bad() === 'face') { flip(); shrink(); }
+  }
+  const card = sec.querySelector('.cv-card');
+  if (bad() === 'media' && card) {
+    const want = rel(h.getBoundingClientRect()).b + 48;
+    card.style.top = want + 'px';
+    card.style.height = Math.max(380, 1300 - want) + 'px';
+  }
+  const why = bad();
+  if (why) window.layoutIssues.push(n + ': заголовок обложки ' + (why === 'face' ? 'закрывает лицо на фото' : 'наезжает на картинку') + ', нужно сократить');
+};
 document.fonts.ready.then(() => {
   fitAll('section.f');
+  document.querySelectorAll('section.cv').forEach(sec => window.fitCover(sec, sec.id.slice(1)));
   // слайд данных: та же инфографика, что в Reels, в конечном состоянии
   document.querySelectorAll('canvas.viz').forEach(c => window.drawViz(c, JSON.parse(c.dataset.viz), null, 99));
   document.body.dataset.fitted = '1';

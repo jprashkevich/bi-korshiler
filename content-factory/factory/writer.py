@@ -49,6 +49,7 @@ def system_prompt() -> str:
     redpol = optional_config("redpolitika.md")
     if redpol:
         editorial += "\n\n" + redpol
+    editorial += "\n\n" + (CONFIG_DIR / "headlines.md").read_text(encoding="utf-8")
     from .season import fits
     photos = [p for p in load_yaml("photos.yaml")["photos"] if fits(p)]
     catalog = "\n".join(f"- {p['id']}: {p['desc']}" for p in photos) or "- (по сезону подходящих фото нет)"
@@ -77,7 +78,7 @@ def system_prompt() -> str:
 - Дальше основная часть по структуре статьи: анализ, история исследования (person, если назван человек),
   детали, вывод (statement), маленький шаг (steps). Каждый слайд развивает одну мысль до конца.
   Чередуй светлые (lead, insight, list) и цветные (statement, stat, steps) слайды.
-- Ровно один слайд insight с фото, если в каталоге есть подходящее; иначе photo_id пустой и insight не используется.
+- Один слайд insight с картинкой: свежее фото из каталога (photo_id), иллюстрация или фото из фотобанка (stock_query).
 - Лимиты: заголовок слайда до 60 символов (обложка до 70). Текст слайда без картинки (lead, insight без фото,
   statement, stat) — до 280 символов, 2–3 коротких предложения. Текст на слайде с фото или иллюстрацией — до 160.
   Пункты списков и шагов до 70. Короче делай фразы, а не мысль: обрубленная мысль хуже длинной.
@@ -98,6 +99,9 @@ def system_prompt() -> str:
 ## Иллюстрации, люди и коллажи
 - На обложку (cover) почти всегда ставь подходящую иллюстрацию: illustration_id. Это повышает узнаваемость ленты.
 - Для слайда insight выбирай что-то одно: реальное фото BIG Life (photo_id) или иллюстрацию (illustration_id).
+- Для cover и каждого insight заполни stock_query: 2–5 английских слов, что должно быть на снимке по смыслу слайда
+  (люди нужного пола и возраста, место, время года). Если подходящей свежей картинки нет в каталоге, фото возьмут
+  из фотобанка по этому запросу. Insight без картинки остаётся текстовым — это лучше, чем повтор.
   Реальное фото — когда речь о жизни дворов, иллюстрация — когда об общей идее.
 - Если в источнике назван исследователь или организация (университет, институт), добавь их в people
   и сделай один слайд person: коллаж с фото и подписью, а в заголовке — что этот человек или команда выяснили.
@@ -157,7 +161,21 @@ def build_user_prompt(rubric_key: str, item: dict | None, article: str, feedback
     if previous and feedback:
         parts.append("Предыдущая версия поста (JSON):\n" + json.dumps(previous, ensure_ascii=False))
         parts.append("Комментарии согласующего, которые нужно учесть:\n- " + "\n- ".join(feedback))
+    recent = recent_media_ids()
+    if recent:
+        parts.append("Эти иллюстрации и фото уже были в ленте за две недели, их не бери (повторы владелец запретил 28.12): "
+                     + ", ".join(sorted(recent)) + ". Нет свежей подходящей картинки — оставь id пустым и заполни "
+                     "stock_query: фото найдётся в фотобанке.")
     return "\n\n".join(parts)
+
+
+def recent_media_ids() -> set[str]:
+    try:
+        from . import feed, llm
+        return set(feed.recent_media(exclude_post=llm.CURRENT_POST))
+    except Exception as exc:              # подсказка автору не должна ронять пост
+        log.info("Недавние картинки не прочитаны: %s", exc)
+        return set()
 
 
 def write(rubric_key: str, item: dict | None, feedback: list[str] | None = None,

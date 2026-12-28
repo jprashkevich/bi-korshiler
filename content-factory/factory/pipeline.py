@@ -158,14 +158,19 @@ def generate(post_id: int, feedback: list[str] | None = None) -> None:
     else:
         pkg, issues = proofread(writer.write(post["rubric"], item, feedback=feedback, previous=previous))
         pictures = find_pictures(pkg, pkg.slides)
-        look = feed.cover_look(post, post["rubric"], pkg.photo_id)
-        variants = feed.variant_looks(post, post["rubric"], pkg.photo_id)
-        files = render.render(pkg, rubric["title"], name, pictures=pictures, look=look, variants=variants)
-        data = {**pkg.model_dump(), "format": "carousel", "pictures": pictures}
+        media = feed.fresh_media(post, pkg)            # без повторов картинок между постами (владелец 28.12)
+        look = feed.cover_look(post, post["rubric"], pkg.photo_id, media["cover_stock"])
+        variants = feed.variant_looks(post, post["rubric"], pkg.photo_id, media["cover_stock"])
+        files = render.render(pkg, rubric["title"], name, pictures=pictures, look=look, variants=variants,
+                              slide_media=media["slides"])
+        data = {**pkg.model_dump(), "format": "carousel", "pictures": pictures,
+                "cover_photo_id": look.get("cover_photo_id", ""), "slide_media": media["slides"],
+                "cover_stock": media["cover_stock"]}
     if data.get("format") == "carousel":
         data["cover_texture"] = look["cover_texture"]       # черновая; финальная — после «Одобрить»
         out = Path(files[0]).parent
-        data["cover_variants"] = {v["cover_texture"]: str(out / f"cover-{v['cover_texture']}.png") for v in variants}
+        data["cover_variants"] = {v["cover_texture"]: str(out / f"cover-{v['cover_texture']}.png") for v in variants
+                                  if (out / f"cover-{v['cover_texture']}.png").exists()}
     data["edit_issues"] = issues
     li = Path(files[0]).parent / "layout_issues.json" if files else None
     data["layout_issues"] = json.loads(li.read_text(encoding="utf-8")) if li and li.exists() else []
@@ -214,6 +219,7 @@ def proofread(pkg):
         return pkg, []
     pkg, issues = editor.edit(pkg)
     pkg, _ = editor.voice_check(pkg)       # «сказал бы так человек?» — последним, после всех правок
+    pkg, _ = editor.headline_check(pkg)    # заголовки — своим проходом: у них свои шаблоны (владелец 28.12)
     return pkg, issues
 
 

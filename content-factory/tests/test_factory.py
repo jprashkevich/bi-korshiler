@@ -758,3 +758,58 @@ def test_reel_from_approved_carousel_keeps_basis(monkeypatch):
     post = db.get_post(pid)
     assert post["rubric"] == "reel" and post["slot"] == 2
     assert db.kv_get(f"reel_basis:{pid}") == str(cid) and db.kv_get(f"reel_made:{cid}") == str(pid)
+
+
+def test_headline_filter_catches_slop_and_spares_plain_phrases():
+    """Владелец 28.12: «в заголовках виден нейрослоп». Шаблоны ловит код, живые фразы проходят."""
+    from factory.editor import headline_flags
+    for bad in ("Эффект свидетеля: почему в толпе никто не помогает и как помочь без драки",
+                "Зрение садится. Что ещё уходит?", "Подарок не вещь, а время", "Секрет долголетия японских бабушек",
+                "Не бойтесь звонить в дверь", "Как BIG App помогает собрать двор на ёлку"):
+        assert headline_flags(bad), bad
+    for good in ("В толпе помогают реже, чем когда рядом никого", "Почему в лифте все смотрят в телефон?",
+                 "Соседка с пятого этажа три года чинит всем велосипеды"):
+        assert not headline_flags(good), good
+
+
+def test_headline_check_takes_first_option_that_passes(monkeypatch):
+    """Лучший вариант модели с шаблоном или новой цифрой не берётся — берётся следующий чистый."""
+    from factory import editor, llm
+    pkg = sample()
+    old = pkg.slides[0].title
+    fixes = editor.HeadlineFixes(fixes=[editor.HeadlineFix(
+        original=old, problem="схема с двоеточием",
+        options=["Соседи: почему это важно", "В 2099 году всё изменится", "Кто здоровается с соседями, реже скучает дома",
+                 "Двор, где все знают друг друга"], best=0)])
+    monkeypatch.setattr(llm, "ask", lambda *a, **k: fixes)
+    out, applied = editor.headline_check(pkg)
+    assert out.slides[0].title == "Кто здоровается с соседями, реже скучает дома" and len(applied) == 1
+    assert "Соседи: почему это важно" not in out.alt_headlines
+
+
+def test_fresh_media_drops_recent_images_and_takes_stock(monkeypatch):
+    """Владелец 28.12: «повторяются одни и те же иллюстрации и фотографии». Недавняя иллюстрация снимается,
+    вместо неё фото из фотобанка; без подходящего фото слайд остаётся текстовым."""
+    from factory import broll, feed, render
+    pkg = sample()
+    ins = [i for i, s in enumerate(pkg.slides) if s.type == "insight"] or [1]
+    pkg.slides[ins[0]].type = "insight"
+    some = next(iter(render.illustrations()))
+    pkg.slides[ins[0]].illustration_id = some
+    pkg.slides[ins[0]].stock_query = "neighbors courtyard winter"
+    pkg.photo_id = ""
+    monkeypatch.setattr(feed, "recent_media", lambda **k: {some: "2031-01-05"})
+    monkeypatch.setattr(feed, "fresh_photo_id", lambda post, wanted="": "")
+    monkeypatch.setattr(broll, "stock_for_post", lambda q, must, phrase: f"file:///stock/{q.replace(' ', '-')}.jpg" if q else None)
+    media = feed.fresh_media({"id": 7}, pkg)
+    assert pkg.slides[ins[0]].illustration_id == ""
+    assert media["slides"][ins[0]].endswith("neighbors-courtyard-winter.jpg")
+
+
+def test_fresh_cover_photo_prefers_longest_unused(monkeypatch):
+    from factory import feed, reels
+    monkeypatch.setattr(reels, "reels_photos", lambda: {"a": "file:///a", "b": "file:///b", "c": "file:///c"})
+    monkeypatch.setattr(feed, "recent_media", lambda **k: {"a": "2031-01-05", "b": "2031-01-01"})
+    assert feed.fresh_photo_id({"id": 3}, "a") == "c"
+    monkeypatch.setattr(feed, "recent_media", lambda **k: {"a": "2031-01-05", "b": "2031-01-01", "c": "2031-01-03"})
+    assert feed.fresh_photo_id({"id": 3}) == "b"

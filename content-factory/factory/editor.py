@@ -311,3 +311,85 @@ def voice_check(pkg):
     for a in applied:
         log.info("Тон: %s", a)
     return out, applied
+
+
+# Заголовки: отдельный проход, потому что у заголовка свои шаблоны нейросети («Тема: почему X и как Y»,
+# «Утверждение. Вопрос?», афоризм), а общая проверка фраз их пропускает: формально фраза грамотная
+# (владелец 28.12: «в заголовках виден нейрослоп, несоответствие ToV»).
+HEADLINE_BANNED = [
+    (r":", "двоеточие"),
+    (r"…|\.\.\.", "многоточие"),
+    (r"!", "восклицательный знак"),
+    (r"[.?!]\s+\S", "две фразы"),
+    (r"(?i)\bпочему\b.{0,60}\bи как\b", "«почему … и как …»"),
+    (r"(?i)\b(секрет|магия|магии|тайна|тайны)\b", "слово-приманка"),
+    (r"(?i)\bсила\s+[а-яё]+", "«сила …»"),
+    (r"(?i)\b(правда о|вот почему|меняет вс[её]|о главном|простой способ|почему это работает|вы не поверите|"
+     r"никто не говорит|вс[её], что нужно знать|история о том|о котор(ом|ой|ых) вы не знали)\b", "штамп"),
+    (r"(?i)\b(удивительн|невидим|волшебн)\w*", "определение-приманка"),
+    (r"(?i)\bне\s+[а-яё]+,?\s+а\s+[а-яё]+", "«не X, а Y»"),
+    (r"(?i)\b[а-яё]+\s*(—|-)\s*это не\b", "«X — это не …»"),
+    (r"(?i)^(перестаньте|пора|не бойтесь|вам нужно|хватит)\b", "мораль-приказ"),
+    (r"(?i)^как\s+[\w-]+(\s+[\w-]+)?\s+(помогает|меняет|делает|влияет|учит)\b", "калька «Как X помогает …»"),
+]
+
+
+def headline_flags(title: str) -> list[str]:
+    return [why for p_, why in HEADLINE_BANNED + BANNED if re.search(p_, title)]
+
+
+class HeadlineFix(BaseModel):
+    original: str = Field(description="Заголовок дословно, как он стоит в посте")
+    problem: str = Field(description="Что в нём от нейросети или против голоса бренда (одной фразой)", max_length=300)
+    options: list[str] = Field(description="5 разных вариантов по правилам: факт, сцена, живой вопрос, прямая речь; "
+                                           "только факты из поста; каждый одна фраза")
+    best: int = Field(description="Номер лучшего варианта в options, с нуля")
+
+
+class HeadlineFixes(BaseModel):
+    fixes: list[HeadlineFix] = Field(description="Только заголовки, которые надо переписать; хорошие не трогать")
+
+
+def headline_check(pkg):
+    """Проверяет заголовки обложки и слайдов по config/headlines.md и переписывает слабые.
+    Модель предлагает пять вариантов; код берёт лучший, который проходит фильтры шаблонов и лимит длины
+    (сама модель свои шаблоны не видит, поэтому последнее слово за кодом)."""
+    import json
+    rules = (CONFIG_DIR / "headlines.md").read_text(encoding="utf-8")
+    brand = (CONFIG_DIR / "brand.md").read_text(encoding="utf-8")
+    slides = [s for s in getattr(pkg, "slides", []) or [] if s.title and s.type not in ("stat",)]
+    if not slides:
+        return pkg, []
+    facts = [{"слайд": i + 1, "тип": s.type, "заголовок": s.title, "текст": s.text,
+              "пункты": s.items, **({"флаги": headline_flags(s.title)} if headline_flags(s.title) else {})}
+             for i, s in enumerate(pkg.slides)]
+    try:
+        res = llm.ask(HeadlineFixes, system=f"{rules}\n\n## Голос бренда\n{brand}",
+                      user="Пост (слайды по порядку; «флаги» — что нашёл автоматический фильтр). Проверь каждый "
+                           "заголовок, обложку особенно строго:\n\n" + json.dumps(facts, ensure_ascii=False)
+                           + "\n\nПодпись поста (факты можно брать отсюда):\n" + pkg.caption_ru[:1800],
+                      model=settings.writer_model, effort=settings.editor_effort, max_tokens=12000)
+    except Exception as exc:
+        log.warning("Проверка заголовков не удалась: %s", exc)
+        return pkg, []
+    digits_ok = set(re.findall(r"\d+", json.dumps(pkg.model_dump(), ensure_ascii=False)))
+    applied = []
+    for f in res.fixes:
+        sl = next((s for s in slides if s.title == f.original), None)
+        if not sl:
+            continue
+        limit = 70 if sl.type == "cover" else 60
+        order = [f.best] + [i for i in range(len(f.options)) if i != f.best]
+        pick = next((f.options[i] for i in order if 0 <= i < len(f.options)
+                     and len(f.options[i]) <= limit and not headline_flags(f.options[i])
+                     and set(re.findall(r"\d+", f.options[i])) <= digits_ok), None)
+        if not pick or pick == sl.title:
+            continue
+        if sl.type == "cover" and hasattr(pkg, "alt_headlines"):
+            rest = [o for o in f.options if o != pick and len(o) <= 70 and not headline_flags(o)]
+            pkg.alt_headlines = rest[:2]
+        applied.append(f"заголовок: «{sl.title}» → «{pick}» ({f.problem})")
+        sl.title = pick
+    for a in applied:
+        log.info("Тон: %s", a)
+    return pkg, applied

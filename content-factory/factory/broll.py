@@ -264,12 +264,12 @@ def resolve(pkg, item: dict | None, pictures: dict | None, clips: list[dict] | N
 PICK_CANDIDATES = 10     # на Haiku проверка 10 картинок стоит доли цента, а находок больше
 
 
-def _photo_cands(query: str) -> list[dict]:
+def _photo_cands(query: str, orientation: str = "vertical") -> list[dict]:
     out = []
     key = env("PIXABAY_API_KEY")
     if key:
         data = _get("https://pixabay.com/api/", params={"key": key, "q": query[:100], "image_type": "photo",
-                                                        "orientation": "vertical", "safesearch": "true", "per_page": 12})
+                                                        "orientation": orientation, "safesearch": "true", "per_page": 12})
         out += [{"id": f"pb{h['id']}", "thumb": h["webformatURL"], "full": h["largeImageURL"], "video": False}
                 for h in data.get("hits", []) if h.get("largeImageURL")]
     if len(out) < PICK_CANDIDATES:
@@ -540,3 +540,28 @@ def world_svg(country: str, accent: str = "#ff954c") -> tuple[str, list[float]] 
            f'<text x="{tx:.1f}" y="{ty:.1f}" font-size="{40 / s1:.2f}" fill="#28348a" text-anchor="middle" '
            f'font-family="Montserrat" font-weight="900" paint-order="stroke" stroke="#ffffff" stroke-width="{6 / s1:.2f}">{tname}</text></g></svg>')
     return svg, [round(v, 1) for v in box]
+
+
+def stock_for_post(query: str, must_show: str, phrase: str) -> str | None:
+    """Фото из фотобанка для слайда карусели, когда свежего в нашем каталоге нет (владелец 28.12: «повторяются
+    одни и те же иллюстрации и фотографии»). Проверка «по глазам» — как в Reels; фото, уже стоявшее в каком-то
+    посте, второй раз не берётся (учёт в kv stock_used). Второй круг — с запросом, который предложила проверка."""
+    from . import db
+    if not query or not env("PIXABAY_API_KEY"):
+        return None
+    used = set(json.loads(db.kv_get("stock_used") or "[]"))
+    for _ in range(2):
+        cands = [x for x in _photo_cands(query, "horizontal") if x["id"] not in used][:PICK_CANDIDATES]
+        if not cands:
+            return None
+        k, better = pick_verdict(cands, must_show, phrase)
+        if k >= 0:
+            path = _download(cands[k]["full"], ".jpg")
+            if path:
+                db.kv_set("stock_used", json.dumps(sorted(used | {cands[k]["id"]})[-800:]))
+                return path.resolve().as_uri()
+            return None
+        if not better or better == query:
+            return None
+        query = better
+    return None

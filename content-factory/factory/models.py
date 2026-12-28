@@ -88,6 +88,9 @@ class Slide(BaseModel):
     person: str = Field(description="Для person: name_en из people; иначе пустая строка")
     photo_ref: str = Field(description="Для event (и cover в «Жизни дворов»): id фото из отчёта; иначе пустая строка")
     viz: VizSpec = Field(default_factory=VizSpec, description="Для stat: визуализация цифры точками, кольцами или домом; для остальных kind=none")
+    stock_query: str = Field(default="", description="Для cover и insight: 2–5 английских слов для фотобанка — что на снимке "
+                             "(«neighbors talking courtyard winter», «elderly man reading bench»); без лиц крупным планом и детей; "
+                             "иначе пусто", max_length=80)
 
 
 class PostPackage(BaseModel):

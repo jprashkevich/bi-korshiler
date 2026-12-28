@@ -65,24 +65,62 @@ def choose_texture(rubric: str, recent: list[str], has_photo: bool) -> str:
     return next((t for t in candidates if ok(t)), "paper")
 
 
-def cover_look(post: dict, rubric_key: str, photo_id: str = "") -> dict:
-    """Всё для обложки: фактура, фото для неё, цвет рубрики."""
+def recent_media(days: int = 14, exclude_post: int | None = None) -> dict[str, str]:
+    """id фото и иллюстраций из каталога, которые брали посты за последние дни: id → дата последнего раза.
+    Владелец 28.12: «повторяются одни и те же иллюстрации и фотографии» — каталог маленький, а автор
+    не знал, что брал вчера."""
+    from datetime import timedelta
+    from sqlalchemy import select
+    since = (datetime.now() - timedelta(days=days)).date().isoformat()
+    with db.engine.begin() as c:
+        rows = c.execute(select(db.posts.c.id, db.posts.c.slot_date, db.posts.c.package)
+                         .where(db.posts.c.slot_date >= since)
+                         .where(db.posts.c.status.notin_(("rejected", "failed")))).mappings().all()
+    out: dict[str, str] = {}
+    for r in rows:
+        if r["id"] == exclude_post:
+            continue
+        p = r["package"] or {}
+        ids = [p.get("photo_id"), p.get("cover_photo_id")]
+        ids += [s.get("illustration_id") for s in p.get("slides", [])] + [s.get("photo_id") for s in p.get("slides", [])]
+        for i in filter(None, ids):
+            out[i] = max(out.get(i, ""), r["slot_date"])
+    return out
+
+
+def fresh_photo_id(post: dict, wanted: str = "") -> str:
+    """Фото для обложки: названное автором, если его давно не было, иначе самое давно не бравшееся."""
+    from .reels import reels_photos
+    photos = list(reels_photos())
+    if not photos:
+        return ""
+    recent = recent_media(exclude_post=post.get("id"))
+    if wanted in photos and wanted not in recent:
+        return wanted
+    import zlib
+    return min(photos, key=lambda i: (recent.get(i, ""), (zlib.crc32(i.encode()) + post.get("id", 0)) % 97))
+
+
+def cover_look(post: dict, rubric_key: str, photo_id: str = "", stock_uri: str = "") -> dict:
+    """Всё для обложки: фактура, фото для неё, цвет рубрики. Фото — свежее: из фотобанка, если нашлось,
+    иначе самое давно не бравшееся из каталога (раньше бралось по номеру поста, по кругу)."""
     from .reels import reels_photos
     rubric = writer.load_yaml("rubrics.yaml")["rubrics"][rubric_key]
     photos = reels_photos()
-    photo = photos.get(photo_id) or (list(photos.values())[post["id"] % len(photos)] if photos else "")
+    pid = fresh_photo_id(post, photo_id)
+    photo = stock_uri or photos.get(pid, "")
     is_drive = rubric.get("source") == "drive"
     tex = choose_texture(rubric_key, recent_textures(post), has_photo=bool(photo) or is_drive)
     return {"cover_texture": tex, "cover_photo": photo if tex == "photo" and not is_drive else "",
-            "rubric_color": rubric.get("color", "sky")}
+            "card_photo": "" if is_drive else photo,
+            "cover_photo_id": "" if stock_uri else pid, "rubric_color": rubric.get("color", "sky")}
 
 
-def variant_looks(post: dict, rubric_key: str, photo_id: str = "") -> list[dict]:
+def variant_looks(post: dict, rubric_key: str, photo_id: str = "", stock_uri: str = "") -> list[dict]:
     """Обложка во всех допустимых фактурах: какую взять, решается после одобрения (finalize_cover)."""
-    base = cover_look(post, rubric_key, photo_id)
     from .reels import reels_photos
-    photos = reels_photos()
-    photo = photos.get(photo_id) or (list(photos.values())[post["id"] % len(photos)] if photos else "")
+    base = cover_look(post, rubric_key, photo_id, stock_uri)
+    photo = base["cover_photo"] or stock_uri or reels_photos().get(base["cover_photo_id"], "")
     is_drive = writer.load_yaml("rubrics.yaml")["rubrics"][rubric_key].get("source") == "drive"
     out = []
     for tex in ("paper", "photo", "navy"):
@@ -102,6 +140,8 @@ def finalize_cover(post: dict) -> tuple[str, list[str]] | None:
     rubric = writer.load_yaml("rubrics.yaml")["rubrics"][post["rubric"]]
     tex = choose_texture(post["rubric"], recent_textures(post), has_photo="photo" in variants)
     path = variants.get(tex)
+    if not path or not Path(path).exists():        # фактуру могли не отрендерить (заголовок закрывал лицо)
+        tex, path = next(((t, p) for t, p in variants.items() if Path(p).exists()), (tex, None))
     if not path or not Path(path).exists():
         log.info("Обложка %s для поста %s не найдена — остаётся черновая", tex, post["id"])
         return None
@@ -165,3 +205,44 @@ def preview(cover: Path, out: Path) -> Path | None:
     d.rectangle([2, 2, w - 3, h - 3], outline="#ff954c", width=6)          # новый пост
     sheet.save(out, "JPEG", quality=88)
     return out
+
+
+def fresh_media(post: dict, pkg) -> dict:
+    """Картинки карусели без повторов: иллюстрация или фото, стоявшие в постах последних двух недель или уже
+    на другом слайде этого поста, снимаются; на их место — фото из фотобанка с проверкой «по глазам», а нет
+    подходящего — слайд остаётся текстовым. Возвращает {"slides": {номер слайда: uri}, "cover_stock": uri}."""
+    from . import broll
+    from .render import illustrations, photo_path
+    recent = recent_media(exclude_post=post.get("id"))
+    ills = illustrations()
+    used: set[str] = set()
+    slides: dict[int, str] = {}
+    for i, s in enumerate(pkg.slides):
+        if s.type not in ("cover", "insight"):
+            continue
+        iid = s.illustration_id
+        if iid and (iid in recent or iid in used or iid not in ills):
+            log.info("Пост %s: иллюстрация %s недавно была — снимаю", post.get("id"), iid)
+            s.illustration_id = ""
+        if s.illustration_id:
+            used.add(s.illustration_id)
+            continue
+        if s.type == "cover":
+            continue                                   # фото обложки подбирает cover_look
+        pid = pkg.photo_id
+        if pid and pid not in recent and pid not in used and photo_path(pid):
+            slides[i] = photo_path(pid)
+            used.add(pid)
+            continue
+        uri = broll.stock_for_post(s.stock_query, f"{s.title}. {s.text}"[:300], s.title)
+        if uri:
+            slides[i] = uri
+    if pkg.photo_id and (pkg.photo_id in recent):
+        pkg.photo_id = ""
+    cover_stock = ""
+    cover = pkg.slides[0] if pkg.slides and pkg.slides[0].type == "cover" else None
+    if cover and not cover.photo_ref:
+        pid = fresh_photo_id(post, pkg.photo_id)
+        if not pid or pid in recent:
+            cover_stock = broll.stock_for_post(cover.stock_query, f"{cover.title}"[:300], cover.title) or ""
+    return {"slides": slides, "cover_stock": cover_stock}

@@ -84,19 +84,34 @@ def backgrounds(slides) -> list[str]:
     return out
 
 
+def _media(src: str) -> dict:
+    """Фото для слайда с точкой кадрирования по лицам: обрезка object-fit не срезает головы."""
+    from . import faces
+    return {"uri": src, "y": faces.focus_y(src)}
+
+
 def render_html(pkg: PostPackage, rubric_title: str, pictures: dict | None = None,
                 drive_photos: dict | None = None, photo_city: dict | None = None,
-                cities: list | None = None, look: dict | None = None) -> str:
-    look = {"cover_texture": "paper", "cover_photo": "", "rubric_color": "sky", **(look or {})}
-    # обложка-фото: заголовок туда, где нет лиц (сверху по умолчанию, иначе снизу)
-    title_pos = "top"
+                cities: list | None = None, look: dict | None = None,
+                slide_media: dict | None = None) -> str:
+    from . import faces
+    look = {"cover_texture": "paper", "cover_photo": "", "card_photo": "", "rubric_color": "sky", **(look or {})}
+    # обложка-фото: заголовок туда, где нет лиц (сверху по умолчанию, иначе снизу), а головы передаются
+    # в вёрстку — заголовок уменьшается, пока их не освободит (владелец 28.12: «перегораживают головы»)
+    title_pos, heads = "top", []
     if look["cover_texture"] == "photo" and pkg.slides:
         src = (drive_photos or {}).get(pkg.slides[0].photo_ref) or look["cover_photo"]
         if src:
-            from . import faces
             title_pos = faces.pick_zone(src, 1080, 1440, {"top": (0.12, 0.48), "bottom": (0.55, 0.92)})
+            heads = faces.head_rects(src, 1080, 1440)
+    if slide_media is None:                 # старые пакеты: фото каталога — на первом инсайте без иллюстрации
+        first = next((i for i, s in enumerate(pkg.slides) if s.type == "insight" and not s.illustration_id), None)
+        slide_media = {first: photo_path(pkg.photo_id)} if first is not None and photo_path(pkg.photo_id) else {}
+    media = {int(k): _media(v) for k, v in slide_media.items() if v}
+    card = look["card_photo"]
     return _env.get_template("carousel.html.j2").render(
-        **look, cover_title_pos=title_pos,
+        **look, cover_title_pos=title_pos, cover_heads=heads, slide_media=media,
+        card_y=faces.focus_y(card) if card else 40,
         bgs=backgrounds(pkg.slides), accent2=SECOND_ACCENT.get(pkg.accent, "periwinkle"),
         photo_city=photo_city or {}, cities=cities or [],
         dphotos={k: Path(v).resolve().as_uri() for k, v in (drive_photos or {}).items()},
@@ -105,7 +120,6 @@ def render_html(pkg: PostPackage, rubric_title: str, pictures: dict | None = Non
         people={p.name_en: p.model_dump() for p in pkg.people},
         slides=[_prepare(s.model_dump()) for s in pkg.slides],
         accent=pkg.accent,
-        photo=photo_path(pkg.photo_id),
         source_line=pkg.source_line,
         rubric_title=rubric_title,
         assets=(TEMPLATES_DIR / "assets").resolve().as_uri(),
@@ -115,11 +129,12 @@ def render_html(pkg: PostPackage, rubric_title: str, pictures: dict | None = Non
 
 def render(pkg: PostPackage, rubric_title: str, name: str, pictures: dict | None = None,
            drive_photos: dict | None = None, photo_city: dict | None = None,
-           cities: list | None = None, look: dict | None = None, variants: list[dict] | None = None) -> list[Path]:
+           cities: list | None = None, look: dict | None = None, variants: list[dict] | None = None,
+           slide_media: dict | None = None) -> list[Path]:
     out_dir = OUTPUT_DIR / name
     out_dir.mkdir(parents=True, exist_ok=True)
     html_path = out_dir / "carousel.html"
-    html_path.write_text(render_html(pkg, rubric_title, pictures, drive_photos, photo_city, cities, look), encoding="utf-8")
+    html_path.write_text(render_html(pkg, rubric_title, pictures, drive_photos, photo_city, cities, look, slide_media), encoding="utf-8")
     files = []
     launch = {"executable_path": settings.chromium_path} if settings.chromium_path else {}
     with sync_playwright() as pw:
@@ -139,10 +154,15 @@ def render(pkg: PostPackage, rubric_title: str, name: str, pictures: dict | None
         for v in variants or []:
             vpath = out_dir / f"cover-{v['cover_texture']}.png"
             vhtml = out_dir / f"cover-{v['cover_texture']}.html"
-            vhtml.write_text(render_html(pkg, rubric_title, pictures, drive_photos, photo_city, cities, v), encoding="utf-8")
+            vhtml.write_text(render_html(pkg, rubric_title, pictures, drive_photos, photo_city, cities, v, slide_media), encoding="utf-8")
             page.goto(vhtml.resolve().as_uri(), wait_until="networkidle")
             page.evaluate("document.fonts.ready")
             page.wait_for_function("document.body.dataset.fitted === '1'", timeout=15000)
+            if any("обложки" in x for x in page.evaluate("window.layoutIssues || []")):
+                # заголовку не нашлось места без картинки и голов — такую фактуру не предлагаем
+                log.info("Вариант обложки %s пропущен: заголовок закрывает лицо или картинку", v["cover_texture"])
+                vpath.unlink(missing_ok=True)
+                continue
             page.locator("#s1").screenshot(path=str(vpath))
         browser.close()
     log.info("Отрендерено %s слайдов в %s", len(files), out_dir)

@@ -100,3 +100,27 @@ def pick_zone(src: str | Path, W: int, H: int, zones: dict[str, tuple[float, flo
     scores = {n: overlap(fb, *zones[n]) for n in names}
     best = min(names, key=lambda n: (scores[n] > 1e-4, scores[n], names.index(n)))
     return best
+
+
+def head_rects(src: str | Path, W: int, H: int, pos_y: float = 0.5) -> list[list[int]]:
+    """Головы в пикселях кадра W×H — с запасом на волосы и шапку сверху и по бокам: так их видит вёрстка,
+    которая не даёт заголовку лечь на голову (владелец 28.12: «заголовки перегораживают головы людей»)."""
+    out = []
+    for a, b, c, d in frame_boxes(src, W, H, pos_y):
+        w, h = (c - a) * W, (d - b) * H
+        out.append([round(a * W - 0.15 * w), round(b * H - 0.45 * h), round(c * W + 0.15 * w), round(d * H + 0.1 * h)])
+    return out
+
+
+def focus_y(src: str | Path) -> int:
+    """Вертикальная точка кадрирования (object-position, %) — по лицам, чтобы обрезка не срезала головы.
+    Лиц нет или не проверить — 40 %, как было в вёрстке."""
+    try:
+        found = boxes(src)
+    except Exception:
+        found = []
+    if not found:
+        return 40
+    top = min(b.y0 for b in found)
+    bottom = max(b.y1 for b in found)
+    return max(0, min(100, round(((top + bottom) / 2 - 0.05) * 100)))
